@@ -2,7 +2,7 @@ OBJECT Table 110233 LockWatch Watchdog
 {
   OBJECT-PROPERTIES
   {
-    Date=08.09.26;
+    Date=09.12.26;
     Time=12:00:00;
     Modified=Yes;
     Version List=LockWatch;
@@ -49,6 +49,21 @@ OBJECT Table 110233 LockWatch Watchdog
                                                    Editable=No }
     { 52  ;   ;Armed At            ;DateTime      ;CaptionML=[ENU=Armed At;
                                                               RUS=Сторож заведён];
+                                                   Editable=No }
+    { 57  ;   ;Server Loop         ;Boolean       ;CaptionML=[ENU=Kept by NAS Session;
+                                                              RUS=Ведётся сессией NAS];
+                                                   Editable=No }
+    { 58  ;   ;Stopped At          ;DateTime      ;CaptionML=[ENU=Stopped by Hand At;
+                                                              RUS=Остановлен вручную];
+                                                   Editable=No }
+    { 59  ;   ;Active Task ID      ;GUID          ;CaptionML=[ENU=Active Task ID;
+                                                              RUS=Активная задача];
+                                                   Editable=No }
+    { 60  ;   ;Turn Instance ID    ;Integer       ;CaptionML=[ENU=Pass Taken by Instance;
+                                                              RUS=Проход взят экземпляром];
+                                                   Editable=No }
+    { 61  ;   ;Turn Session ID     ;Integer       ;CaptionML=[ENU=Pass Taken by Session;
+                                                              RUS=Проход взят сеансом];
                                                    Editable=No }
   }
   KEYS
@@ -100,7 +115,7 @@ OBJECT Table 110233 LockWatch Watchdog
     END;
 
     [External]
-    PROCEDURE Arm@6() : Integer;
+    PROCEDURE Arm@6(ByServer@1000000001 : Boolean) : Integer;
     BEGIN
       // Метка поколения цепочки. Поднимает её ТОЛЬКО завод, и по ней проход, начавшийся до
       // нового завода, узнаёт, что цепочка уже не его. Число, а не время: два завода подряд
@@ -108,11 +123,119 @@ OBJECT Table 110233 LockWatch Watchdog
       //
       // Рядом ложится и момент завода: без него страница не отличит "первый проход ещё
       // впереди" от "цепочка не пошла" и кричит о втором сразу после нажатия.
+      //
+      // И кто наблюдает: задача планировщика или сессия NAS службы. От этого зависит, что
+      // считать бедой - ноль задач в планировщике у сессии NAS законен, у задачи это обрыв.
+      //
+      // Завод снимает и отметку ручной остановки: остановка была, но её отменили. Снимает
+      // он и активную задачу: прежняя цепочка уже не та, а новую задачу назовёт постановка
+      // (HandToTask). Сессии NAS задача не нужна вовсе, и при ней поле остаётся пустым.
+      // Взятый проход прежней цепочки новой не мешает: его право снимается вместе с ней.
       FetchToWrite;
       "Watch Generation" := "Watch Generation" + 1;
       "Armed At" := CURRENTDATETIME;
+      "Server Loop" := ByServer;
+      "Stopped At" := 0DT;
+      CLEAR("Active Task ID");
+      ReleaseTurn;
       MODIFY;
       EXIT("Watch Generation");
+    END;
+
+    [External]
+    PROCEDURE StopByHand@8(Message@1000000002 : Text);
+    BEGIN
+      // Ручная остановка - это РЕШЕНИЕ человека, и хранится оно отдельно от выключателя.
+      // Выключатель снят и у ни разу не заведённого сторожа, и по нему одному старт службы
+      // не отличил бы "не заводили" от "остановили", а остановку до первого завода завёл
+      // бы. По этой же отметке проход, шедший во время остановки, узнаёт, что слово
+      // "остановлен вручную" сказано после его начала, и не пишет поверх него своё.
+      FetchToWrite;
+      "Stopped At" := CURRENTDATETIME;
+      "Watchdog Message" := COPYSTR(Message,1,MAXSTRLEN("Watchdog Message"));
+      MODIFY;
+    END;
+
+    [External]
+    PROCEDURE HandToTask@10(TaskId@1000000003 : GUID);
+    BEGIN
+      // Какая задача планировщика ведёт цепочку СЕЙЧАС. Поколение этого не скажет: задача,
+      // заведённая в другой компании, снять которую старт службы не может, просыпается уже
+      // при новом поколении и не отличает его от своего. Своего номера задача из C/AL не
+      // узнаёт, но строка её в очереди есть, пока она идёт (FINDINGS, раздел 108), - и по
+      // ней задача сверяется с этим полем (Task.ChainIsOurs).
+      //
+      // Право на проход новая задача получает чистым: прежнее взято под прежнюю задачу.
+      FetchToWrite;
+      "Active Task ID" := TaskId;
+      ReleaseTurn;
+      MODIFY;
+    END;
+
+    [External]
+    PROCEDURE TakeTurn@12() : Boolean;
+    VAR
+      ActiveSession@1000000006 : Record 2000000110;
+    BEGIN
+      // Право на проход активной задачи - одно, и берёт его первый исполнитель, дошедший
+      // сюда. Строка уже под замком (FetchToWrite), запись права фиксирует вызывающий.
+      //
+      // Нужно оно потому, что "эта ли задача активна", задача решает косвенно: своего
+      // номера она не знает (FINDINGS, раздел 108). Когда в очереди две задачи своей
+      // компании и срок активной наступил, это условие истинно для ОБЕИХ, и обе, пройдя
+      // проверку до первого перевзвода, повели бы цепочку дальше. Замок проверки их
+      // упорядочивает, но не исключает: между проверкой и проходом стоит COMMIT.
+      //
+      // Право записано за сеансом, а не просто отмечено: исполнитель, взявший его, может
+      // и не дожить до перевзвода, если служба остановилась посреди прохода. Тогда
+      // планировщик исполнит ту же задачу заново, уже другим сеансом, и упрись она в
+      // вечно занятое право - цепочка кончилась бы молча. Поэтому право занято, только
+      // пока сеанс, взявший его, жив. Номер экземпляра меняется с каждым стартом службы,
+      // и сеанс прежнего старта с новым не спутать.
+      IF ("Turn Session ID" <> 0) AND (("Turn Instance ID" <> SERVICEINSTANCEID) OR ("Turn Session ID" <> SESSIONID)) THEN BEGIN
+        SELECTLATESTVERSION;
+        IF ActiveSession.GET("Turn Instance ID","Turn Session ID") THEN
+          EXIT(FALSE);
+      END;
+      "Turn Instance ID" := SERVICEINSTANCEID;
+      "Turn Session ID" := SESSIONID;
+      MODIFY;
+      EXIT(TRUE);
+    END;
+
+    LOCAL PROCEDURE ReleaseTurn@13();
+    BEGIN
+      "Turn Instance ID" := 0;
+      "Turn Session ID" := 0;
+    END;
+
+    [External]
+    PROCEDURE SayForChain@11(Message@1000000004 : Text;Generation@1000000005 : Integer);
+    BEGIN
+      // Слово от имени цепочки - об упавшем её проходе. Сверка и запись идут под ОДНИМ
+      // замком: проверь цепочку заранее, отдельным чтением, - и "остановить", успевшее
+      // между проверкой и записью, получило бы поверх своего слова "наблюдение
+      // продолжается". Цепочка своя, пока поколение то же и остановки не было: и завод, и
+      // остановка пишут эту же строку и под этим же замком, так что сверка видит их либо
+      // целиком, либо не видит вовсе - и тогда их слово ляжет следом.
+      FetchToWrite;
+      IF ("Watch Generation" <> Generation) OR ("Stopped At" <> 0DT) THEN
+        EXIT;
+      "Watchdog Message" := COPYSTR(Message,1,MAXSTRLEN("Watchdog Message"));
+      MODIFY;
+    END;
+
+    [External]
+    PROCEDURE NeverStarted@9() : Boolean;
+    BEGIN
+      // Нетронутый сторож: строки нет, или в ней ни завода, ни остановки, ни прохода, ни
+      // слова. Отметки остановки нет у версий, выпущенных до неё, и остановленный в такой
+      // версии сторож узнаётся по следам прежней жизни - поколению, проходу, слову. Строгость
+      // тут в одну сторону: сторож, с которым уже что-то делали руками, служба сама не
+      // заводит, решает человек кнопкой.
+      IF NOT GET THEN
+        EXIT(TRUE);
+      EXIT(("Watch Generation" = 0) AND ("Stopped At" = 0DT) AND ("Last Pass At" = 0DT) AND ("Watchdog Message" = ''));
     END;
 
     [External]

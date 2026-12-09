@@ -91,9 +91,10 @@ $blankDate = "CONVERT(datetime,'17530101')"
 $stateSeed = @"
 IF NOT EXISTS (SELECT 1 FROM $state)
   INSERT INTO $state ([Primary Key],[Deadlocks Read Until],[Deadlocks Read At],[Deadlocks Counted],
-                      [Last Pass At],[Last Pass (ms)],[Last Pass Rows],[Last Pass Truncated],
-                      [Watchdog Message],[Watch Generation])
-  VALUES (N'',$blankDate,$blankDate,0,$blankDate,0,0,0,N'',0);
+                      [Names Asked Up To],[Last Pass At],[Last Pass (ms)],[Last Pass Rows],[Last Pass Truncated],
+                      [Watchdog Message],[Watch Generation],[Armed At],[Server Loop],[Stopped At],[Active Task ID],
+                      [Turn Instance ID],[Turn Session ID])
+  VALUES (N'',$blankDate,$blankDate,0,0,$blankDate,0,0,0,N'',0,$blankDate,0,$blankDate,'00000000-0000-0000-0000-000000000000',0,0);
 "@
 
 function Invoke-Sql([string]$query) {

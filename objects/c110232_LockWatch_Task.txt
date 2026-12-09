@@ -2,7 +2,7 @@ OBJECT Codeunit 110232 LockWatch Task
 {
   OBJECT-PROPERTIES
   {
-    Date=19.10.26;
+    Date=09.12.26;
     Time=12:00:00;
     Modified=Yes;
     Version List=LockWatch;
@@ -12,11 +12,12 @@ OBJECT Codeunit 110232 LockWatch Task
     TableNo=110233;
     OnRun=BEGIN
             // Планировщик зовёт задачу без записи, и строка тогда пуста: это проход. Строка
-            // со словом - это запись слова об отказе, изолированная от задачи (NoteFailure).
+            // со словом - это запись слова об отказе, изолированная от задачи (NoteFailure),
+            // и поколение в ней - той цепочки, от имени которой слово сказано.
             IF "Watchdog Message" = '' THEN
               RunAndReschedule
             ELSE
-              Watchdog.Say("Watchdog Message");
+              Watchdog.SayForChain("Watchdog Message","Watch Generation");
           END;
 
   }
@@ -34,6 +35,15 @@ OBJECT Codeunit 110232 LockWatch Task
       DisabledTxt@1000000008 : TextConst 'ENU=The watch is switched off in the setup, the chain of passes ends here.;RUS=Сторож выключен в настройке, цепочка проходов на этом кончается.';
       PassFailedTxt@1000000009 : TextConst 'ENU=The pass fell over and was picked up by the task: %1;RUS=Проход упал и был подхвачен задачей: %1';
       SupersededTxt@1000000010 : TextConst 'ENU=The chain was armed anew while this pass was running: this pass does not re-arm itself, the new chain carries on.;RUS=Цепочку завели заново, пока шёл этот проход: он себя не перевзводит, наблюдение продолжает новая цепочка.';
+      ServerStartedTxt@1000000011 : TextConst 'ENU=The watch is armed by the server instance start and is kept by its NAS session, the first pass is due shortly.;RUS=Сторож заведён стартом службы и ведётся её сессией NAS, первый проход вот-вот.';
+      StoppedKeptTxt@1000000012 : TextConst 'ENU=The watch was stopped by hand, the server instance start leaves it stopped.;RUS=Сторож остановлен вручную, старт службы его не заводит.';
+      ServerNoteMsg@1000000013 : TextConst 'ENU=LockWatch: %1;RUS=LockWatch: %1';
+      ServerLoopEndTxt@1000000014 : TextConst 'ENU=The NAS session stops watching: the watch was stopped or armed anew.;RUS=Сессия NAS заканчивает наблюдение: сторожа остановили или завели заново.';
+      ServerSilentTxt@1000000015 : TextConst 'ENU=The watch is on and kept by the NAS session, but no pass has completed for too long. If the Watchdog Message names a failed pass, the session is alive and retrying - remove that cause. Otherwise the NAS session is likely gone: see the Windows event log of the instance. A restart brings it back, Start moves the watch onto a scheduled task.;RUS=Сторож включён и ведётся сессией NAS, но законченного прохода давно нет. Если "Сообщение сторожа" называет упавший проход, сессия жива и повторяет попытки - устраните эту причину. Иначе сессии NAS, вероятно, нет: смотрите журнал событий Windows экземпляра. Перезапуск службы её поднимет, а "Завести" переведёт сторожа на задачу планировщика.';
+      YieldToServerTxt@1000000036 : TextConst 'ENU=The watch is kept by the NAS session of the service: this task gives way to it and does not re-arm itself.;RUS=Наблюдение ведёт сессия NAS службы: эта задача уступает ей и себя не перевзводит.';
+      ServerPassFailedTxt@1000000037 : TextConst 'ENU=The pass fell over and was picked up by the NAS session, the watch goes on: %1;RUS=Проход упал и был подхвачен сессией NAS, наблюдение продолжается: %1';
+      YieldToActiveTxt@1000000041 : TextConst 'ENU=The watch is kept by another scheduled task: this one is left over from an earlier start, gives way and does not re-arm itself.;RUS=Наблюдение ведёт другая задача планировщика: эта осталась от прежнего завода, уступает и себя не перевзводит.';
+      YieldToTurnTxt@1000000044 : TextConst 'ENU=This pass has already been taken by another scheduled task: this one gives way and does not re-arm itself.;RUS=Этот проход уже взяла другая задача планировщика: эта уступает и себя не перевзводит.';
 
     [External]
     PROCEDURE StartWatch@1();
@@ -73,7 +83,7 @@ OBJECT Codeunit 110232 LockWatch Task
       //
       // Видно новое число станет на COMMIT, и до него читающий его проход просто подождёт
       // на строке состояния: очередь на одной строке честнее гонки на двух.
-      Watchdog.Arm;
+      Watchdog.Arm(FALSE);
       CancelOurTasks;
       Setup.Enabled := TRUE;
       Setup.MODIFY;
@@ -82,7 +92,8 @@ OBJECT Codeunit 110232 LockWatch Task
       // COMMIT идёт только после неё. Строку состояния Arm держит под замком до COMMIT, и
       // второй завод, нажатый одновременно, ждёт на ней: он снимет уже поставленную задачу
       // первого и поставит свою. С COMMIT до постановки второй завод проходил бы в щель
-      // между ними, и обе задачи вставали бы с одним поколением - две живые цепочки.
+      // между ними, и обе задачи вставали бы с одним поколением - две живые цепочки. Под
+      // тем же замком постановка называет и активную задачу (Schedule).
       Schedule(FirstDelayMs);
       COMMIT;
     END;
@@ -96,11 +107,71 @@ OBJECT Codeunit 110232 LockWatch Task
       Setup.FetchOnce;
       Setup.Enabled := FALSE;
       Setup.MODIFY;
-      Watchdog.Say(StoppedTxt);
+      Watchdog.StopByHand(StoppedTxt);
       COMMIT;
       // Снимаем задачу И гасим выключатель. Одного выключателя мало: уже поставленная
       // задача всё равно проснётся, и человек увидит проход после того, как нажал "стоп".
       CancelOurTasks;
+    END;
+
+    [External]
+    PROCEDURE StartAtServerStart@18(Argument@1000000028 : Text);
+    VAR
+      SqlServer@1000000029 : Text;
+      Generation@1000000030 : Integer;
+    BEGIN
+      // Точка входа NAS: служба зовёт её сама при каждом своём старте, и наблюдение идёт без
+      // клиента вовсе. В конфигурации экземпляра это три ключа: NASServicesStartupCodeunit =
+      // этот кодюнит, NASServicesStartupMethod = StartAtServerStart,
+      // NASServicesStartupArgument = имя сервера SQL.
+      //
+      // Сигнатура не выбирается: непустой аргумент NAS 2018 передаёт ОДНИМ текстовым
+      // параметром, а пустой - вызовом вовсе без параметров (FINDINGS, раздел 107).
+      // Перегрузки в C/AL нет, поэтому аргумент обязателен: с пустым служба метода не
+      // находит, и сессия NAS гибнет насовсем, без повтора, одной строкой в журнале
+      // событий. Имя сервера SQL для аргумента выбрано потому, что оно нужно всегда.
+      //
+      // Наблюдает сама сессия NAS, циклом, а не цепочка задач, которую она завела бы. Права
+      // сессии NAS определены настройкой службы (учётная запись службы как пользователь NAV
+      // либо NASServicesRunWithAdminRights), а задача, поставленная из NAS, наследует
+      // служебный идентификатор NAS - {00000000-0000-0000-0000-000000000001}, которого в
+      // таблице пользователей обычно нет, и с какими правами она пойдёт у заказчика, стенд
+      // ответить не может (FINDINGS, раздел 107). Проход при этом тот же самый, что у задачи,
+      // и зовётся тем же CODEUNIT.RUN.
+      SELECTLATESTVERSION;
+      Setup.FetchOnce;
+      Watch.UseJournalLanguage(Setup."Journal Language ID");
+      // Сторожа, остановленного РУКАМИ, старт службы не поднимает: "стоп" обязан пережить
+      // перезапуск, иначе остановить сторожа насовсем можно было бы только правкой
+      // конфигурации. Выключатель снят и у первой выкладки, поэтому заводит служба только
+      // нетронутого сторожа (Watchdog.NeverStarted): остановку, сделанную даже до первого
+      // завода или в версии без отметки остановки, она не отменяет.
+      IF NOT Setup.Enabled THEN
+        IF NOT Watchdog.NeverStarted THEN BEGIN
+          MESSAGE(ServerNoteMsg,StoppedKeptTxt);
+          EXIT;
+        END;
+      // Аргумент службы - имя сервера SQL, и в настройку он ложится, только пока там пусто.
+      // Платформа это имя коду не отдаёт, а без него первая выкладка требовала бы зайти в
+      // клиент ради одного поля. Заполненная настройка главнее: поправленное на странице
+      // имя старт службы не перетирает.
+      SqlServer := DELCHR(Argument,'<>',' ');
+      IF (Setup."SQL Server" = '') AND (SqlServer <> '') THEN BEGIN
+        Setup."SQL Server" := COPYSTR(SqlServer,1,MAXSTRLEN(Setup."SQL Server"));
+        Setup.MODIFY;
+      END;
+      // Завод тот же, что у кнопки, и в том же порядке: поколение, снятие своих задач,
+      // выключатель. Задача, пережившая перезапуск службы, узнаёт о новом поколении и себя
+      // не перевзводит - наблюдатель остаётся один.
+      Generation := Watchdog.Arm(TRUE);
+      CancelOurTasks;
+      Setup.Enabled := TRUE;
+      Setup.MODIFY;
+      Watchdog.Say(ServerStartedTxt);
+      COMMIT;
+      MESSAGE(ServerNoteMsg,ServerStartedTxt);
+      RunServerLoop(Generation);
+      MESSAGE(ServerNoteMsg,ServerLoopEndTxt);
     END;
 
     [External]
@@ -137,6 +208,8 @@ OBJECT Codeunit 110232 LockWatch Task
 
     [External]
     PROCEDURE SilentNote@13() : Text;
+    VAR
+      Note@1000000031 : Text;
     BEGIN
       // Одно место на двоих: страница показывает это же, а прогон зовёт SayHealth. Разойдись
       // они - проверенным оказалось бы не то, чем пользуются.
@@ -148,7 +221,13 @@ OBJECT Codeunit 110232 LockWatch Task
       Setup.FetchOnce;
       IF NOT Watchdog.GET THEN
         Watchdog.INIT;
-      EXIT(Watch.WatchSilentNote(Setup.Enabled,Watchdog."Last Pass At",Watchdog."Armed At",CURRENTDATETIME,Setup."Poll Period (ms)"));
+      Note := Watch.WatchSilentNote(
+        Setup.Enabled,Watchdog."Last Pass At",Watchdog."Armed At",CURRENTDATETIME,Setup."Poll Period (ms)",Watchdog."Last Pass (ms)");
+      // Совет "проверьте EnableTaskScheduler" сторожу сессии NAS не годится: планировщика он
+      // не касается. Молчит он оттого, что сессии NAS больше нет, и сказать надо об этом.
+      IF (Note <> '') AND Watchdog."Server Loop" THEN
+        EXIT(ServerSilentTxt);
+      EXIT(Note);
     END;
 
     [External]
@@ -178,8 +257,13 @@ OBJECT Codeunit 110232 LockWatch Task
     VAR
       Generation@1000000016 : Integer;
       PassOk@1000000017 : Boolean;
+      GoesOn@1000000038 : Boolean;
       PassError@1000000018 : Text;
     BEGIN
+      // Выключатель и состояние сторожа читаются из БАЗЫ, мимо кэша службы: завести и
+      // остановить сторожа могли из клиента другого экземпляра, а его записи кэш этой службы
+      // не видит (тот же довод, что у ServerLoopGoesOn).
+      SELECTLATESTVERSION;
       Setup.FetchOnce;
       // Задача пишет свои слова тем же языком, что и проход: сообщение "сторож выключен",
       // пришедшее по-английски в русский журнал, выглядит чужим - и им и является.
@@ -187,14 +271,29 @@ OBJECT Codeunit 110232 LockWatch Task
       IF NOT Setup.Enabled THEN BEGIN
         // Выключатель сняли между проходами. Цепочка обрывается сама и говорит об этом:
         // сторож, замолчавший без объяснения, неотличим от сторожа, который умер.
-        Watchdog.Say(DisabledTxt);
-        COMMIT;
+        EndOnSwitchOff;
         EXIT;
       END;
 
       // Поколение своей цепочки запоминается ДО прохода: пока он идёт, сторожа могут
       // завести заново, и тогда эта цепочка уже не та, что должна продолжаться.
-      Generation := Watchdog.Generation;
+      //
+      // Но поколение, прочитанное при входе, не говорит, ЧЬЁ оно. Снять задачу завод может
+      // только в СВОЕЙ компании (CancelOurTasks), а строка состояния общая на базу: задача
+      // другой компании, проснувшаяся после завода, прочла бы новое поколение и приняла бы
+      // его за своё - две цепочки, обе перевзводятся. Поэтому прежде прохода задача
+      // проверяет, что цепочка - её, и берёт право на проход (ChainIsOurs). Делает она это
+      // под замком строки состояния: завод держит его от поднятия поколения до постановки
+      // новой задачи, и проверка видит либо прежнее состояние целиком, либо новое целиком.
+      Watchdog.FetchToWrite;
+      IF StoppedByHand THEN
+        EXIT;
+      IF NOT ChainIsOurs THEN
+        EXIT;
+      Generation := Watchdog."Watch Generation";
+      // Замок снимается до прохода: CODEUNIT.RUN с ответом открытой транзакции не терпит, а
+      // держать строку состояния весь проход - значит держать завод и "стоп".
+      COMMIT;
 
       // Проход зовётся через CODEUNIT.RUN нарочно, И ОТВЕТ ЕГО ИСПОЛЬЗУЕТСЯ: без этого
       // ошибка не перехватывается вовсе. Своя ошибка внутри прохода откатит его
@@ -212,6 +311,7 @@ OBJECT Codeunit 110232 LockWatch Task
         // именно он, а не чужой.
         PassError := GETLASTERRORTEXT;
 
+      SELECTLATESTVERSION;
       Setup.FetchOnce;
       // Перевзвод идёт ПЕРВЫМ и от слов об отказе не зависит. Слова эти - запись в таблицу,
       // и отказать она может наравне со всем прочим: занятая чужим писателем строка,
@@ -219,21 +319,19 @@ OBJECT Codeunit 110232 LockWatch Task
       // с ней кончилась бы цепочка, и наблюдение прекратилось бы ровно в тот миг, когда
       // инструменту и понадобилось о чём-то сказать. Поэтому сперва перевзвод, потом слова,
       // и слова - в глушителе (NoteFailure).
-      Reschedule(Generation);
-      IF NOT PassOk THEN
-        NoteFailure(PassError);
+      //
+      // Слово об отказе пишется, только если цепочка идёт дальше. Кончилась она оттого, что
+      // сторожа остановили, завели заново или перевели на сессию NAS, - и тот, кто это
+      // сделал, своё слово уже сказал; упавший проход старой цепочки его бы перетёр.
+      GoesOn := Reschedule(Generation);
+      IF GoesOn AND (NOT PassOk) THEN
+        NoteFailure(STRSUBSTNO(PassFailedTxt,PassError),Generation);
     END;
 
-    LOCAL PROCEDURE Reschedule@6(Generation@1000000019 : Integer);
+    LOCAL PROCEDURE Reschedule@6(Generation@1000000019 : Integer) : Boolean;
     VAR
-      DelayMs@1000000020 : Integer;
-      Floor@1000000021 : Integer;
+      Scheduled@1000000039 : Boolean;
     BEGIN
-      // Обратная связь работает на РАЗРЕЖЕНИЕ, а не на учащение. Правило простое и
-      // проверяемое: наблюдатель не берёт себе больше одной десятой времени. Если проход
-      // стоил 450 мс, следующий будет не раньше чем через 4500, каким бы ни был период.
-      // Учащение при занятости было бы разгоном самого себя: в шторм проход дорожает, а
-      // от учащения дорожал бы ещё, и наблюдатель добил бы сервер, который пришёл лечить.
       // Выключатель перечитывается ЗДЕСЬ, а не только в начале задачи. Между этими двумя
       // мигами проходит целый проход, и человек успевает нажать "стоп". Снять идущую задачу
       // остановке нечем, а перевзвод тут же поставил бы новую - сторож воскресал бы сам,
@@ -246,34 +344,186 @@ OBJECT Codeunit 110232 LockWatch Task
       // прохода, и остановка. Опасение, что остановку пришлось бы держать вдвое дольше,
       // замер снял: сама она укладывается в 466 мс, ставить ей нечего.
       IF NOT Setup.Enabled THEN BEGIN
-        Watchdog.Say(DisabledTxt);
-        COMMIT;
-        EXIT;
+        EndOnSwitchOff;
+        EXIT(FALSE);
       END;
-      // Пока шёл проход, цепочку завели заново. Остановить эту задачу завод не мог - снятие
-      // на идущую не действует, - и перевзвод создал бы ВТОРУЮ цепочку. Две
-      // цепочки вперемежку - это не удвоенное наблюдение, а два наблюдателя, закрывающих
-      // эпизоды друг другу, и разобрать потом такой журнал нельзя.
-      IF Watchdog.Generation <> Generation THEN BEGIN
+      // Пока шёл проход, цепочку завели заново - кнопкой или стартом службы. Остановить эту
+      // задачу завод не мог - снятие на идущую не действует, - и перевзвод создал бы ВТОРУЮ
+      // цепочку. Две цепочки вперемежку - это не удвоенное наблюдение, а два наблюдателя,
+      // закрывающих эпизоды друг другу, и разобрать потом такой журнал нельзя. Признак
+      // сессии NAS проверяется рядом с поколением, хотя завод NAS поколение и поднимает:
+      // при живой сессии NAS наблюдатель не задача ни при каком поколении.
+      //
+      // Сверка и постановка идут под ОДНИМ замком строки состояния. Сверь без замка - и
+      // завод или "стоп", успевшие между сверкой и постановкой, разминулись бы с новой
+      // задачей: снимать её было бы уже некому. Под замком они ждут COMMIT и застают её в
+      // очереди - завод снимет, "стоп" снимет.
+      Watchdog.FetchToWrite;
+      IF StoppedByHand THEN
+        EXIT(FALSE);
+      IF Watchdog."Server Loop" THEN BEGIN
+        Watchdog.Say(YieldToServerTxt);
+        COMMIT;
+        EXIT(FALSE);
+      END;
+      IF Watchdog."Watch Generation" <> Generation THEN BEGIN
         Watchdog.Say(SupersededTxt);
         COMMIT;
-        EXIT;
+        EXIT(FALSE);
       END;
-      DelayMs := Setup."Poll Period (ms)";
-      IF DelayMs <= 0 THEN
-        DelayMs := FirstDelayMs;
-      Floor := Watchdog.LastPassMs * MaxDutyFactor;
-      IF Floor > DelayMs THEN
-        DelayMs := Floor;
-      Schedule(DelayMs);
+      Scheduled := Schedule(NextDelayMs);
       // Следующая задача фиксируется сразу: всё, что задача делает после, - слова, и их
       // отказ не должен откатить перевзвод вместе с собой.
       COMMIT;
+      EXIT(Scheduled);
     END;
 
-    LOCAL PROCEDURE Schedule@7(DelayMs@1000000022 : Integer);
+    LOCAL PROCEDURE EndOnSwitchOff@23();
+    BEGIN
+      // Выключатель снят - цепочка кончается, и молча кончаться ей нельзя. Но если его снял
+      // человек кнопкой, слово "остановлен вручную" уже стоит в строке сторожа, и оно
+      // точнее: "выключен в настройке" поверх него спрятало бы, что сторожа остановили
+      // нарочно. Своё слово задача говорит, только когда выключатель сняли мимо кнопки.
+      IF NOT Watchdog.GET THEN
+        Watchdog.INIT;
+      IF Watchdog."Stopped At" <> 0DT THEN
+        EXIT;
+      Watchdog.Say(DisabledTxt);
+      COMMIT;
+    END;
+
+    LOCAL PROCEDURE StoppedByHand@24() : Boolean;
+    BEGIN
+      // Строка состояния уже под замком. Остановку кнопкой выключатель, прочитанный раньше,
+      // мог и не застать, а отметку остановки "стоп" пишет под этим же замком - её видно
+      // наверняка. Слово остановки уже стоит, и своего задача не добавляет.
+      IF Watchdog."Stopped At" = 0DT THEN
+        EXIT(FALSE);
+      COMMIT;
+      EXIT(TRUE);
+    END;
+
+    LOCAL PROCEDURE ChainIsOurs@25() : Boolean;
+    BEGIN
+      // Цепочка своя, если эта задача может быть той, что названа активной
+      // (MayBeActiveTask), и право на проход активной задачи ещё никто не взял
+      // (Watchdog.TakeTurn). Второе нужно потому, что первое - косвенное: когда в очереди
+      // две задачи своей компании и срок активной наступил, оно истинно для обеих.
+      IF Watchdog."Server Loop" THEN BEGIN
+        Watchdog.Say(YieldToServerTxt);
+        COMMIT;
+        EXIT(FALSE);
+      END;
+      IF NOT MayBeActiveTask THEN BEGIN
+        Watchdog.Say(YieldToActiveTxt);
+        COMMIT;
+        EXIT(FALSE);
+      END;
+      IF NOT Watchdog.TakeTurn THEN BEGIN
+        Watchdog.Say(YieldToTurnTxt);
+        COMMIT;
+        EXIT(FALSE);
+      END;
+      EXIT(TRUE);
+    END;
+
+    LOCAL PROCEDURE MayBeActiveTask@26() : Boolean;
+    VAR
+      ScheduledTask@1000000040 : Record 2000000175;
+    BEGIN
+      // Своего номера задача из C/AL не узнаёт, но строка её в очереди есть, пока она идёт
+      // (FINDINGS, раздел 108). Отсюда правило:
+      //   - задача сторожа в своей компании одна - это она сама, и активна она, только если
+      //     активной названа именно она. Так уступает задача другой компании: активную
+      //     назвал завод там, и здесь её нет;
+      //   - задач в своей компании несколько - это она и ещё одна: либо оставшаяся от
+      //     прежнего звена (оно перевзвело цепочку и доживает), либо поставленная заводом,
+      //     пока эта уже шла и снять её было нельзя. Активная, которой ещё не время, - не
+      //     эта задача, раз эта уже идёт. Наступивший срок их уже не различает, и одну из
+      //     двух тогда останавливает право на проход (Watchdog.TakeTurn).
+      // Пустое поле - сторож, заведённый до этой проверки: о нём судят поколение и право на
+      // проход, а первое же перевзведение поле заполнит.
+      IF ISNULLGUID(Watchdog."Active Task ID") THEN
+        EXIT(TRUE);
+      ScheduledTask.SETRANGE("Run Codeunit",CODEUNIT::"LockWatch Task");
+      ScheduledTask.SETRANGE(Company,COMPANYNAME);
+      IF ScheduledTask.COUNT = 1 THEN BEGIN
+        ScheduledTask.FINDFIRST;
+        EXIT(ScheduledTask.ID = Watchdog."Active Task ID");
+      END;
+      IF NOT ScheduledTask.GET(Watchdog."Active Task ID") THEN
+        EXIT(FALSE);
+      EXIT((ScheduledTask.Company = COMPANYNAME) AND (ScheduledTask."Not Before" <= CURRENTDATETIME));
+    END;
+
+    LOCAL PROCEDURE NextDelayMs@20() : Integer;
+    VAR
+      DelayMs@1000000020 : Integer;
+    BEGIN
+      // Пауза до следующего прохода - по правилу разрежения (Watch.PassDelayMs). Правило одно
+      // на задачу, на сессию NAS и на порог тишины: наблюдатель тот же, меняется только то,
+      // кто его будит, а тишиной нельзя считать паузу, которую он выдерживает нарочно.
+      DelayMs := Setup."Poll Period (ms)";
+      IF DelayMs <= 0 THEN
+        DelayMs := FirstDelayMs;
+      EXIT(Watch.PassDelayMs(DelayMs,Watchdog.LastPassMs));
+    END;
+
+    LOCAL PROCEDURE RunServerLoop@21(Generation@1000000032 : Integer);
+    VAR
+      PassOk@1000000033 : Boolean;
+      PassError@1000000034 : Text;
+    BEGIN
+      // Цикл сессии NAS - та же цепочка, что у задачи, только звено её не новая задача, а
+      // SLEEP. Решения цепочки здесь те же и по тем же доводам:
+      //   - проход зовётся CODEUNIT.RUN с ответом, и его ошибка не роняет наблюдения;
+      //   - выключатель и поколение перечитываются перед каждым проходом и после него:
+      //     "стоп" и завод поверх идущего наблюдения обязаны его кончить, а не пережить;
+      //   - сон считается тем же правилом разрежения (NextDelayMs).
+      //
+      // Ошибка, вырвавшаяся мимо перехвата, кончает цикл, и это не беда: NAS повторяет
+      // упавший метод через тридцать секунд, завод идемпотентен, и наблюдение
+      // возобновляется само (FINDINGS, раздел 107).
+      //
+      // Перед каждым CODEUNIT.RUN транзакция записи закрыта - это условие платформы для
+      // вызова с ответом: завод кончается COMMIT, проход фиксирует себя сам, проверки
+      // выключателя только читают, а слово об отказе (NoteFailure) пишется своим
+      // CODEUNIT.RUN.
+      //
+      // Слово об упавшем проходе сверяет цепочку под замком самой записи (NoteFailure):
+      // "стоп" и завод, пришедшие после проверки ниже, его не пропустят. Проверка ниже
+      // ловит то, чего замок не видит, - выключатель, снятый в настройке мимо кнопки.
+      WHILE ServerLoopGoesOn(Generation) DO BEGIN
+        PassOk := CODEUNIT.RUN(CODEUNIT::"LockWatch Watch");
+        IF NOT PassOk THEN BEGIN
+          PassError := GETLASTERRORTEXT;
+          IF ServerLoopGoesOn(Generation) THEN
+            NoteFailure(STRSUBSTNO(ServerPassFailedTxt,PassError),Generation);
+        END;
+        SLEEP(NextDelayMs);
+      END;
+    END;
+
+    LOCAL PROCEDURE ServerLoopGoesOn@22(Generation@1000000035 : Integer) : Boolean;
+    BEGIN
+      // Сессия NAS живёт часами, и кэш службы отдал бы ей вчерашние выключатель и поколение:
+      // настройку правят из клиента ДРУГОГО экземпляра и через SQL, и ни то ни другое кэш
+      // этой службы не видит.
+      //
+      // Своего слова цикл, кончаясь, в строку сторожа не пишет: его кончил тот, кто нажал
+      // "стоп" или завёл сторожа заново, и тот своё слово уже сказал. Перетереть его словом
+      // "цикл кончился" значило бы спрятать, ЧТО именно случилось.
+      SELECTLATESTVERSION;
+      Setup.FetchOnce;
+      IF NOT Setup.Enabled THEN
+        EXIT(FALSE);
+      EXIT(Watchdog.Generation = Generation);
+    END;
+
+    LOCAL PROCEDURE Schedule@7(DelayMs@1000000022 : Integer) : Boolean;
     VAR
       Delay@1000000023 : Duration;
+      TaskId@1000000042 : GUID;
     BEGIN
       // Отказ планировщика говорится СЛОВАМИ, а не молчанием. Молчаливый выход отсюда
       // обрывает цепочку: следующего прохода не будет, ставить его нечем, и сказать об
@@ -283,10 +533,14 @@ OBJECT Codeunit 110232 LockWatch Task
       IF NOT TASKSCHEDULER.CANCREATETASK THEN BEGIN
         Watchdog.Say(NoSchedulerErr);
         COMMIT;
-        EXIT;
+        EXIT(FALSE);
       END;
       Delay := DelayMs;
-      TASKSCHEDULER.CREATETASK(CODEUNIT::"LockWatch Task",NoFailureCodeunit,TRUE,COMPANYNAME,CURRENTDATETIME + Delay);
+      TaskId := TASKSCHEDULER.CREATETASK(CODEUNIT::"LockWatch Task",NoFailureCodeunit,TRUE,COMPANYNAME,CURRENTDATETIME + Delay);
+      // Поставленная задача называется активной в той же транзакции, что и ставится: по
+      // этому имени она, проснувшись, узнает, что цепочка её (ChainIsOurs).
+      Watchdog.HandToTask(TaskId);
+      EXIT(TRUE);
     END;
 
     LOCAL PROCEDURE CancelOurTasks@8() : Integer;
@@ -308,7 +562,7 @@ OBJECT Codeunit 110232 LockWatch Task
       EXIT(Cancelled);
     END;
 
-    LOCAL PROCEDURE NoteFailure@9(ErrorText@1000000026 : Text);
+    LOCAL PROCEDURE NoteFailure@9(Note@1000000026 : Text;Generation@1000000043 : Integer);
     VAR
       TempNote@1000000027 : TEMPORARY Record 110233;
     BEGIN
@@ -324,7 +578,11 @@ OBJECT Codeunit 110232 LockWatch Task
       // перехватывается вовсе, а с использованным ответом платформа запрещает внутри неё
       // запись в базу. Перевзвод к этому мигу уже зафиксирован (Reschedule), поэтому
       // открытой записи нет, и CODEUNIT.RUN с ответом здесь разрешён.
-      TempNote."Watchdog Message" := COPYSTR(STRSUBSTNO(PassFailedTxt,ErrorText),1,MAXSTRLEN(TempNote."Watchdog Message"));
+      //
+      // Поколение едет вместе со словом: своя ли ещё цепочка, решается под замком самой
+      // записи (Watchdog.SayForChain), а не заранее.
+      TempNote."Watchdog Message" := COPYSTR(Note,1,MAXSTRLEN(TempNote."Watchdog Message"));
+      TempNote."Watch Generation" := Generation;
       IF CODEUNIT.RUN(CODEUNIT::"LockWatch Task",TempNote) THEN;
     END;
 
@@ -348,13 +606,6 @@ OBJECT Codeunit 110232 LockWatch Task
       // Секунда после нажатия. Достаточно, чтобы транзакция завода успела закрыться, и
       // достаточно мало, чтобы человек увидел первый проход, не уходя со страницы.
       EXIT(1000);
-    END;
-
-    LOCAL PROCEDURE MaxDutyFactor@11() : Integer;
-    BEGIN
-      // Доля времени, которую наблюдателю позволено занимать: одна десятая. Число это -
-      // не про удобство, а про обещание заказчику. Всё, что дороже, само себя разредит.
-      EXIT(10);
     END;
 
     LOCAL PROCEDURE "------- Legal Hardcodes -------"@17();
@@ -398,6 +649,17 @@ OBJECT Codeunit 110232 LockWatch Task
       Планировщик может быть выключен в конфигурации службы, и тогда завод отказывает
       ВНЯТНО, называя параметр. Молчаливо не завестись - худший из возможных ответов:
       кнопка нажата, сообщение бодрое, наблюдения нет.
+
+      Наблюдать может и сама служба - сессией NAS (StartAtServerStart). Она заводит
+      сторожа при каждом старте экземпляра и дальше держит наблюдение своим циклом, без
+      клиента и без задач планировщика. Наблюдатель при этом один: кнопка "завести"
+      переводит его на задачу, старт службы - обратно на сессию NAS, и уступает всегда
+      тот, кого завели раньше. Задача, проснувшаяся при живой сессии NAS, уступает ей в
+      любой компании, а задача, которую завод не назвал активной, - активной. Право на
+      проход активной задачи одно: из двух исполнителей, дошедших до него разом, его
+      получает первый, а второй уступает.
+      Остановленного вручную старт службы не поднимает, даже если остановили до первого
+      завода: заводит служба только нетронутого сторожа.
     }
     END.
   }

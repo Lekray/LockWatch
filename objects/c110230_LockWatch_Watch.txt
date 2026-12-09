@@ -2,7 +2,7 @@ OBJECT Codeunit 110230 LockWatch Watch
 {
   OBJECT-PROPERTIES
   {
-    Date=20.10.26;
+    Date=09.12.26;
     Time=12:00:00;
     Modified=Yes;
     Version List=LockWatch;
@@ -583,7 +583,7 @@ OBJECT Codeunit 110230 LockWatch Watch
     END;
 
     [External]
-    PROCEDURE WatchSilentNote@17(Enabled@1000000134 : Boolean;LastPassAt@1000000135 : DateTime;ArmedAt@1000000981 : DateTime;Asked@1000000136 : DateTime;PollPeriodMs@1000000137 : Integer) : Text;
+    PROCEDURE WatchSilentNote@17(Enabled@1000000134 : Boolean;LastPassAt@1000000135 : DateTime;ArmedAt@1000000981 : DateTime;Asked@1000000136 : DateTime;PollPeriodMs@1000000137 : Integer;LastPassMs@1000000983 : Integer) : Text;
     VAR
       Since@1000000982 : DateTime;
       SilentMs@1000000138 : Decimal;
@@ -612,7 +612,7 @@ OBJECT Codeunit 110230 LockWatch Watch
       // Вложенным IF, а не через AND: C/AL считает оба операнда, и вычитание 0DT роняет
       // проход ошибкой "The date is not valid".
       IF Since <> 0DT THEN
-        IF Asked - Since <= SilenceCeilingMs(PollPeriodMs) THEN
+        IF Asked - Since <= SilenceCeilingMs(PollPeriodMs,LastPassMs) THEN
           EXIT('');
       IF LastPassAt = 0DT THEN
         EXIT(WatchNeverTxt);
@@ -626,7 +626,7 @@ OBJECT Codeunit 110230 LockWatch Watch
       EXIT(STRSUBSTNO(WatchSilentTxt,ROUND(SilentMs / MsPerMinute,1)));
     END;
 
-    PROCEDURE SilenceCeilingMs@18(PollPeriodMs@1000000139 : Integer) : Decimal;
+    PROCEDURE SilenceCeilingMs@18(PollPeriodMs@1000000139 : Integer;LastPassMs@1000000984 : Integer) : Decimal;
     VAR
       Ceiling@1000000140 : Decimal;
     BEGIN
@@ -636,7 +636,33 @@ OBJECT Codeunit 110230 LockWatch Watch
       Ceiling := Ceiling * SilentPeriods;
       IF Ceiling < MinSilenceMs THEN
         Ceiling := MinSilenceMs;
+      // Но период - не единственная пауза. После дорогого прохода наблюдатель нарочно
+      // спит дольше (PassDelayMs): проход в 10 с при периоде 3 с даёт паузу в 100 с, а
+      // голый порог - минута, и исправная цепочка объявлялась мёртвой, с советом
+      // перезапустить службу. Поэтому сверх запаса на опоздания порог несёт и растяжку
+      // паузы, и цену следующего прохода - по цене последнего: отметку прохода от
+      // отметки отделяют пауза И сам проход. Дешёвый проход порога почти не меняет.
+      Ceiling := Ceiling + PassDelayMs(PollPeriodMs,LastPassMs) - PollPeriodMs + LastPassMs;
       EXIT(Ceiling);
+    END;
+
+    [External]
+    PROCEDURE PassDelayMs@99(PollPeriodMs@1000000985 : Integer;LastPassMs@1000000986 : Integer) : Integer;
+    VAR
+      Floor@1000000987 : Integer;
+    BEGIN
+      // Обратная связь работает на РАЗРЕЖЕНИЕ, а не на учащение. Правило простое и
+      // проверяемое: наблюдатель не берёт себе больше одной десятой времени. Если проход
+      // стоил 450 мс, следующий будет не раньше чем через 4500, каким бы ни был период.
+      // Учащение при занятости было бы разгоном самого себя: в шторм проход дорожает, а
+      // от учащения дорожал бы ещё, и наблюдатель добил бы сервер, который пришёл лечить.
+      //
+      // Правило живёт здесь, одно на всех: по нему спят задача и сессия NAS, и по нему же
+      // порог тишины (SilenceCeilingMs) знает, какую паузу молчанием не считать.
+      Floor := LastPassMs * MaxDutyFactor;
+      IF Floor > PollPeriodMs THEN
+        EXIT(Floor);
+      EXIT(PollPeriodMs);
     END;
 
     [External]
@@ -930,6 +956,13 @@ OBJECT Codeunit 110230 LockWatch Watch
       // а двадцать подряд - уже не невезение. Уведомление, созданное зря, стоит дороже молчания:
       // сторож, кричащий на ровном месте, перестаёт читаться до того, как окажется прав.
       EXIT(20);
+    END;
+
+    LOCAL PROCEDURE MaxDutyFactor@100() : Integer;
+    BEGIN
+      // Доля времени, которую наблюдателю позволено занимать: одна десятая. Число это -
+      // не про удобство, а про обещание заказчику. Всё, что дороже, само себя разредит.
+      EXIT(10);
     END;
 
     LOCAL PROCEDURE MinSilenceMs@44() : Integer;
@@ -1989,7 +2022,13 @@ OBJECT Codeunit 110230 LockWatch Watch
       Fresh."Last Pass (ms)" := Milliseconds;
       Fresh."Last Pass Rows" := Rows;
       Fresh."Last Pass Truncated" := Truncated;
-      Fresh."Watchdog Message" := COPYSTR(Msg,1,MAXSTRLEN(Fresh."Watchdog Message"));
+      // Числа прохода правдивы всегда, а слово - только если за время прохода сторожа не
+      // остановили и не завели заново. Иначе в строке уже стоит слово того, кто это сделал,
+      // и оно новее прохода: "проход прошёл" поверх "остановлен вручную" показало бы
+      // остановленного сторожа работающим. Сличается со строкой, прочитанной В НАЧАЛЕ
+      // прохода, - ручной проход у остановленного сторожа своё слово поэтому пишет.
+      IF (Fresh."Watch Generation" = State."Watch Generation") AND (Fresh."Stopped At" = State."Stopped At") THEN
+        Fresh."Watchdog Message" := COPYSTR(Msg,1,MAXSTRLEN(Fresh."Watchdog Message"));
       Fresh.MODIFY;
       COMMIT;
     END;

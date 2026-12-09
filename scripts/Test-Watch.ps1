@@ -639,8 +639,13 @@ SELECT CONVERT(varchar(11),@new);
     $newTask = Wait-For {
         '' -ne (Scalar "SELECT TOP 1 CONVERT(varchar(40),[ID]) FROM $tasks WHERE [Run Codeunit] = $TaskCodeunitId AND [Company] = N'$Company' AND [ID] <> '$heldId';")
     } 20
-    Check 'остановка во время прохода не воскрешает цепочку' (-not $newTask) `
-        "новых задач после остановки $(if ($newTask) { 'ПОЯВИЛАСЬ' } else { 'не появилось' }), в очереди сейчас $(TaskCount), сторож пишет: $(Scalar "SELECT [Watchdog Message] FROM $state;")"
+    # Слово "остановлен вручную" сказано ПОСЛЕ начала задержанного прохода, и ни сам проход,
+    # ни конец его цепочки не пишут поверх него своё: иначе остановленный сторож выглядел бы
+    # работающим или выключенным мимо кнопки.
+    $stoppedSaid = Scalar "SELECT [Watchdog Message] FROM $state;"
+    Check 'остановка во время прохода не воскрешает цепочку, слово остановки на месте' `
+        ((-not $newTask) -and ($stoppedSaid -match 'stopped by hand|остановлен вручную')) `
+        "новых задач после остановки $(if ($newTask) { 'ПОЯВИЛАСЬ' } else { 'не появилось' }), в очереди сейчас $(TaskCount), сторож пишет: $stoppedSaid"
 
     # Обещание, записанное рядом с CODEUNIT.RUN: своя ошибка внутри прохода откатывает его
     # транзакцию, но НЕ роняет задачу - иначе цепочка оборвалась бы на первой же

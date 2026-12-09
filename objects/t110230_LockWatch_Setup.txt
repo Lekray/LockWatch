@@ -2,7 +2,7 @@ OBJECT Table 110230 LockWatch Setup
 {
   OBJECT-PROPERTIES
   {
-    Date=19.10.26;
+    Date=08.12.26;
     Time=12:00:00;
     Modified=Yes;
     Version List=LockWatch;
@@ -82,6 +82,12 @@ OBJECT Table 110230 LockWatch Setup
                                                                       WHERE (Primary Key=CONST('')));
                                                    CaptionML=[ENU=Last Pass (ms);
                                                               RUS=Последний проход, мс];
+                                                   Editable=No }
+    { 57  ;   ;Server Loop         ;Boolean       ;FieldClass=FlowField;
+                                                   CalcFormula=Lookup("LockWatch Watchdog"."Server Loop"
+                                                                      WHERE (Primary Key=CONST('')));
+                                                   CaptionML=[ENU=Kept by NAS Session;
+                                                              RUS=Ведётся сессией NAS];
                                                    Editable=No }
     { 42  ;   ;Last Pass Rows      ;Integer       ;FieldClass=FlowField;
                                                    CalcFormula=Lookup("LockWatch Watchdog"."Last Pass Rows"

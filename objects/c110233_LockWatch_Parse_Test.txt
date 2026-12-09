@@ -2,7 +2,7 @@ OBJECT Codeunit 110233 LockWatch Parse Test
 {
   OBJECT-PROPERTIES
   {
-    Date=19.10.26;
+    Date=09.12.26;
     Time=12:00:00;
     Modified=Yes;
     Version List=LockWatch;
@@ -74,6 +74,13 @@ OBJECT Codeunit 110233 LockWatch Parse Test
       ChkCeilChainTxt@1000000052 : TextConst 'ENU=a chain longer than the ceiling is cut at the ceiling instead of being unwound to the end;RUS=цепочка длиннее потолка обрывается на потолке, а не разматывается до конца';
       CeilChainTxt@1000000053 : TextConst 'ENU=links %1 with the array bound %2, head %3 at depth %4, ring %5;RUS=звеньев %1 при пределе массивов %2, голова %3 на глубине %4, кольцо %5';
       FailedRunErr@1000000054 : TextConst 'ENU=%1;RUS=%1';
+      ChkLongPassTxt@1000000264 : TextConst 'ENU=a long pass stretches the pause, and the stretched pause is not taken for silence;RUS=долгий проход растягивает паузу, и растянутая пауза не принимается за тишину';
+      LongPassTxt@1000000265 : TextConst 'ENU=pause [%1], at the ceiling [%2], past it [%3], gap %4 against the plain ceiling %5;RUS=пауза [%1], на пороге [%2], за порогом [%3], зазор %4 против голого порога %5';
+      ChkChainWordTxt@1000000266 : TextConst 'ENU=a word in the name of a chain is written only while the chain is on;RUS=слово от имени цепочки пишется, только пока цепочка идёт';
+      ChainWordTxt@1000000267 : TextConst 'ENU=same chain [%1], earlier chain [%2], after the stop [%3];RUS=та же цепочка [%1], прежняя [%2], после остановки [%3]';
+      SameChainTxt@1000000268 : TextConst 'ENU=same chain;RUS=та же цепочка';
+      EarlierChainTxt@1000000269 : TextConst 'ENU=earlier chain;RUS=прежняя цепочка';
+      AfterStopTxt@1000000270 : TextConst 'ENU=after the stop;RUS=после остановки';
 
     [External]
     PROCEDURE SelfTest@1();
@@ -119,6 +126,8 @@ OBJECT Codeunit 110233 LockWatch Parse Test
       CheckPassOverrun(Passed,Total,Report);
       CheckRingSilent(Passed,Total,Report);
       CheckWatchSilent(Passed,Total,Report);
+      CheckLongPassSilent(Passed,Total,Report);
+      CheckChainWord(Passed,Total,Report);
     END;
 
     LOCAL PROCEDURE CheckWaitKey@10(VAR Passed@1000000061 : Integer;VAR Total@1000000062 : Integer;VAR Report@1000000063 : Text);
@@ -653,20 +662,75 @@ OBJECT Codeunit 110233 LockWatch Parse Test
       // а завод свежий - тоже молчание по праву. Заведён давно и без прохода - это и есть
       // "ни разу", слово то же.
       Asked := SilentObservedAt;
-      Ceiling := Watch.SilenceCeilingMs(PollPeriodUnderTest);
+      Ceiling := Watch.SilenceCeilingMs(PollPeriodUnderTest,0);
       Gap := SilentMinutesUnderTest * Watch.MsPerMinute;
-      Fresh := Watch.WatchSilentNote(TRUE,Asked - Ceiling,0DT,Asked,PollPeriodUnderTest);
-      Silent := Watch.WatchSilentNote(TRUE,Asked - Gap,0DT,Asked,PollPeriodUnderTest);
-      Never := Watch.WatchSilentNote(TRUE,0DT,0DT,Asked,PollPeriodUnderTest);
-      Stopped := Watch.WatchSilentNote(FALSE,Asked - Gap,0DT,Asked,PollPeriodUnderTest);
-      JustArmed := Watch.WatchSilentNote(TRUE,0DT,Asked - Ceiling,Asked,PollPeriodUnderTest);
-      Rearmed := Watch.WatchSilentNote(TRUE,Asked - Gap,Asked - Ceiling,Asked,PollPeriodUnderTest);
-      ArmedLongAgo := Watch.WatchSilentNote(TRUE,0DT,Asked - Gap,Asked,PollPeriodUnderTest);
+      Fresh := Watch.WatchSilentNote(TRUE,Asked - Ceiling,0DT,Asked,PollPeriodUnderTest,0);
+      Silent := Watch.WatchSilentNote(TRUE,Asked - Gap,0DT,Asked,PollPeriodUnderTest,0);
+      Never := Watch.WatchSilentNote(TRUE,0DT,0DT,Asked,PollPeriodUnderTest,0);
+      Stopped := Watch.WatchSilentNote(FALSE,Asked - Gap,0DT,Asked,PollPeriodUnderTest,0);
+      JustArmed := Watch.WatchSilentNote(TRUE,0DT,Asked - Ceiling,Asked,PollPeriodUnderTest,0);
+      Rearmed := Watch.WatchSilentNote(TRUE,Asked - Gap,Asked - Ceiling,Asked,PollPeriodUnderTest,0);
+      ArmedLongAgo := Watch.WatchSilentNote(TRUE,0DT,Asked - Gap,Asked,PollPeriodUnderTest,0);
       Check(Passed,Total,Report,ChkSilentTxt,
         (Fresh = '') AND (Stopped = '') AND (Never <> '') AND (Silent <> Never) AND
         (STRPOS(Silent,FORMAT(SilentMinutesUnderTest)) > 0) AND
         (JustArmed = '') AND (Rearmed = '') AND (ArmedLongAgo = Never),
         STRSUBSTNO(SilentTxt,Fresh,Silent,Never,Stopped,JustArmed,Rearmed,ArmedLongAgo));
+    END;
+
+    LOCAL PROCEDURE CheckLongPassSilent@151(VAR Passed@1000000271 : Integer;VAR Total@1000000272 : Integer;VAR Report@1000000273 : Text);
+    VAR
+      Asked@1000000274 : DateTime;
+      Gap@1000000275 : Duration;
+      Ceiling@1000000276 : Duration;
+      PlainCeiling@1000000277 : Duration;
+      Paused@1000000278 : Text;
+      AtCeiling@1000000279 : Text;
+      Late@1000000280 : Text;
+    BEGIN
+      // После дорогого прохода наблюдатель нарочно спит дольше периода, и отметку прохода от
+      // следующей отделяет эта пауза плюс сам проход. Это молчание по праву: тревога в эту
+      // паузу советовала бы перезапустить исправную службу.
+      //
+      // Зазор берётся из того же правила, по которому наблюдатель спит, а не набирается
+      // руками. И проверка непуста: зазор обязан превышать голый порог - тот, что считает
+      // только период, - иначе она прошла бы зелёной и на прежнем пороге.
+      Asked := SilentObservedAt;
+      Gap := Watch.PassDelayMs(PollPeriodUnderTest,LongPassUnderTest) + LongPassUnderTest;
+      Ceiling := Watch.SilenceCeilingMs(PollPeriodUnderTest,LongPassUnderTest);
+      PlainCeiling := Watch.SilenceCeilingMs(PollPeriodUnderTest,0);
+      Paused := Watch.WatchSilentNote(TRUE,Asked - Gap,0DT,Asked,PollPeriodUnderTest,LongPassUnderTest);
+      AtCeiling := Watch.WatchSilentNote(TRUE,Asked - Ceiling,0DT,Asked,PollPeriodUnderTest,LongPassUnderTest);
+      Late := Watch.WatchSilentNote(TRUE,Asked - Ceiling - Watch.MsPerMinute,0DT,Asked,PollPeriodUnderTest,LongPassUnderTest);
+      Check(Passed,Total,Report,ChkLongPassTxt,
+        (Gap > PlainCeiling) AND (Paused = '') AND (AtCeiling = '') AND (Late <> ''),
+        STRSUBSTNO(LongPassTxt,Paused,AtCeiling,Late,Gap,PlainCeiling));
+    END;
+
+    LOCAL PROCEDURE CheckChainWord@152(VAR Passed@1000000281 : Integer;VAR Total@1000000282 : Integer;VAR Report@1000000283 : Text);
+    VAR
+      TempState@1000000284 : TEMPORARY Record 110233;
+      SameChain@1000000285 : Text;
+      EarlierChain@1000000286 : Text;
+      AfterStop@1000000287 : Text;
+    BEGIN
+      // Слово об упавшем проходе сверяет цепочку под замком самой записи. Здесь проверяется
+      // сверка: своя цепочка пишет, прежняя (поколение сменилось) и остановленная - нет.
+      // Строка временная: базы обкатка не касается, а сверка идёт той же процедурой.
+      TempState.INIT;
+      TempState."Watch Generation" := ChainUnderTest;
+      TempState.INSERT;
+      TempState.SayForChain(SameChainTxt,ChainUnderTest);
+      SameChain := TempState."Watchdog Message";
+      TempState.SayForChain(EarlierChainTxt,ChainUnderTest - 1);
+      EarlierChain := TempState."Watchdog Message";
+      TempState."Stopped At" := SilentObservedAt;
+      TempState.MODIFY;
+      TempState.SayForChain(AfterStopTxt,ChainUnderTest);
+      AfterStop := TempState."Watchdog Message";
+      Check(Passed,Total,Report,ChkChainWordTxt,
+        (SameChain = SameChainTxt) AND (EarlierChain = SameChainTxt) AND (AfterStop = SameChainTxt),
+        STRSUBSTNO(ChainWordTxt,SameChain,EarlierChain,AfterStop));
     END;
 
     LOCAL PROCEDURE SqlNamePart@142(Name@1000000250 : Text) : Text;
@@ -1146,6 +1210,19 @@ OBJECT Codeunit 110233 LockWatch Parse Test
       EXIT(3000);
     END;
 
+    LOCAL PROCEDURE LongPassUnderTest@153() : Integer;
+    BEGIN
+      // Проход в десять секунд при периоде в три - случай из ревью: наблюдатель спит после
+      // него сто секунд, а голый порог - минута.
+      EXIT(10000);
+    END;
+
+    LOCAL PROCEDURE ChainUnderTest@154() : Integer;
+    BEGIN
+      // Поколение цепочки в опыте. Значение неважно, важно, что "прежняя" берётся от него.
+      EXIT(5);
+    END;
+
     LOCAL PROCEDURE SilentMinutesUnderTest@74() : Integer;
     BEGIN
       // Девять минут: заведомо за порогом, и цифры этой нет ни в одном из слов - проверка
@@ -1210,7 +1287,8 @@ OBJECT Codeunit 110233 LockWatch Parse Test
     BEGIN
     {
       Обкатка чистых функций сторожа. Базы не касается вовсе: всё, что она проверяет, -
-      счёт и разбор над данными, а не обращение к базе.
+      счёт и разбор над данными, а не обращение к базе. Строка состояния, где она нужна,
+      берётся временной.
       функции над данными, и потому её можно гонять где угодно и сколько угодно.
 
       Три правила, по которым она сделана:
